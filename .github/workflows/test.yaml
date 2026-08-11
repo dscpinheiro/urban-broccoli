@@ -1,4 +1,4 @@
-name: Permission Check Test
+name: Build SDK V4 (sim)
 
 permissions: {}
 
@@ -6,18 +6,22 @@ on:
   issue_comment:
     types: [created]
 
+concurrency:
+  group: build-sdk-v4
+  cancel-in-progress: false
+
 jobs:
-  test:
-    name: test
+  build-sdk-v4:
+    name: build-sdk-v4
     if: >-
       github.event.issue.pull_request &&
       github.event.comment.body == '/run-build' &&
       contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     permissions:
-      issues: write          # comment on the associated issue
-      pull-requests: write   # react to PR conversation
-      statuses: write        # post the commit status that shows as a PR check
+      issues: write
+      pull-requests: write
+      statuses: write
       contents: read
     steps:
       - name: Verify requester permission
@@ -27,41 +31,52 @@ jobs:
           COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
         run: |
           push=$(gh api "repos/$REPO/collaborators/$COMMENT_AUTHOR/permission" --jq .user.permissions.push)
-          echo "push permission: $push"
           [ "$push" = "true" ] || { echo "::error::$COMMENT_AUTHOR lacks push access; refusing build"; exit 1; }
-      - name: Resolve PR head SHA
+      - name: Resolve PR and reject forks
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number }}
-        run: echo "head_sha=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)" >> "$GITHUB_OUTPUT"
+        run: |
+          pr=$(gh api "repos/$REPO/pulls/$PR_NUMBER")
+          head_repo=$(echo "$pr" | jq -r .head.repo.full_name)
+          head_sha=$(echo "$pr" | jq -r .head.sha)
+          base_ref=$(echo "$pr" | jq -r .base.ref)
+          [ "$head_repo" = "$REPO" ] || { echo "::error::Refusing fork PR"; exit 1; }
+          [ "$base_ref" = "main" ] || { echo "::error::PR targets $base_ref, not main"; exit 1; }
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
       - name: Mark check pending
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state=pending -f context=build-sdk-v4 -f description="Build running" \
-            -f target_url="https://github.com/$REPO/actions/runs/${{ github.run_id }}"
+            -f state=pending -f context="build-sdk-v4" -f description="Build running" \
+            -f target_url="https://github.com/$REPO/actions/runs/$RUN_ID"
       - name: Acknowledge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           COMMENT_ID: ${{ github.event.comment.id }}
         run: gh api -X POST "repos/$REPO/issues/comments/$COMMENT_ID/reactions" -f content=eyes
-      - name: Placeholder build
-        run: echo "would build here"
-      - name: Report final check
+      - name: Simulated long build
+        run: |
+          echo "simulating a 2-minute build..."
+          sleep 120
+          echo "build done"
+      - name: Post commit status
         if: always() && steps.pr.outputs.head_sha != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          RUN_ID: ${{ github.run_id }}
           RESULT: ${{ job.status }}
         run: |
           state=success; [ "$RESULT" = "success" ] || state=failure
           gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state=$state -f context=build-sdk-v4 -f description="Build $state" \
-            -f target_url="https://github.com/$REPO/actions/runs/${{ github.run_id }}"
+            -f state="$state" -f context="build-sdk-v4" -f description="PR build $state" \
+            -f target_url="https://github.com/$REPO/actions/runs/$RUN_ID"
