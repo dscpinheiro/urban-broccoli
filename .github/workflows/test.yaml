@@ -14,8 +14,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-sdk-v4:
-    name: build-sdk-v4
+  # NOTE: job name must NOT equal the required status context "build-sdk-v4".
+  # On pull_request events this job is skipped (if: false), and a skipped
+  # check-run whose name matches a required check counts as PASSING — which
+  # would bypass the gate. Keeping the name distinct avoids that collision.
+  run-build:
+    name: run-build
     if: >-
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
