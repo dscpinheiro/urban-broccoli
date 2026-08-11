@@ -2,26 +2,21 @@ name: Build SDK V4 (sim)
 
 permissions: {}
 
+# Comment-triggered build. This file listens ONLY on issue_comment, so it is
+# never evaluated on pull_request events — no skipped check-run row appears on
+# PRs. The build result is surfaced via the build-sdk-v4 commit status.
 on:
   issue_comment:
     types: [created]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
-    branches: [main]
 
 concurrency:
   group: build-sdk-v4
   cancel-in-progress: false
 
 jobs:
-  # NOTE: job name must NOT equal the required status context "build-sdk-v4".
-  # On pull_request events this job is skipped (if: false), and a skipped
-  # check-run whose name matches a required check counts as PASSING — which
-  # would bypass the gate. Keeping the name distinct avoids that collision.
   run-build:
     name: run-build
     if: >-
-      github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
       github.event.comment.body == '/run-build' &&
       contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
@@ -87,34 +82,4 @@ jobs:
           state=success; [ "$RESULT" = "success" ] || state=failure
           gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
             -f state="$state" -f context="build-sdk-v4" -f description="PR build $state" \
-            -f target_url="https://github.com/$REPO/actions/runs/$RUN_ID"
-
-  skip-build:
-    name: skip-build
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (
-        contains(github.event.pull_request.labels.*.name, 'skip-build') ||
-        (github.event.action == 'unlabeled' && github.event.label.name == 'skip-build')
-      )
-    runs-on: ubuntu-latest
-    permissions:
-      statuses: write        # post the build-sdk-v4 commit status shown as a PR check
-    steps:
-      - name: Stamp build-sdk-v4 status from skip-build label
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RUN_ID: ${{ github.run_id }}
-          HAS_SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'skip-build') }}
-        run: |
-          if [ "$HAS_SKIP" = "true" ]; then
-            state=success; desc="Skipped via skip-build label"
-          else
-            state=pending; desc="skip-build removed — run /run-build"
-          fi
-          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state="$state" -f context="build-sdk-v4" -f description="$desc" \
             -f target_url="https://github.com/$REPO/actions/runs/$RUN_ID"
